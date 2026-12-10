@@ -20,30 +20,33 @@ jobs:
       UPSTREAM_REPOSITORY: ${{ vars.UPSTREAM_REPOSITORY || 'u14app/neo-chat' }}
       UPSTREAM_BRANCH: ${{ vars.UPSTREAM_BRANCH || 'main' }}
       TARGET_BRANCH: ${{ vars.TARGET_BRANCH || github.event.repository.default_branch }}
-
     steps:
       - name: Checkout target branch
         uses: actions/checkout@v7
         with:
           ref: ${{ env.TARGET_BRANCH }}
           fetch-depth: 0
-          persist-credentials: true
+          token: ${{ secrets.SYNC_PAT }}
 
       - name: Sync from upstream
         run: |
           set -euo pipefail
-
-          if [[ "$UPSTREAM_REPOSITORY" != */* ]]; then
-            echo "UPSTREAM_REPOSITORY must use the owner/repo format." >&2
-            exit 1
-          fi
-
-          if [[ -z "$UPSTREAM_BRANCH" || -z "$TARGET_BRANCH" ]]; then
-            echo "UPSTREAM_BRANCH and TARGET_BRANCH must not be empty." >&2
-            exit 1
-          fi
-
-          git remote add upstream "https://github.com/${UPSTREAM_REPOSITORY}.git"
+          if [[ "$UPSTREAM_REPOSITORY" != */* ]]; then echo "UPSTREAM_REPOSITORY must be owner/repo" >&2; exit 1; fi
+          if [[ -z "$UPSTREAM_BRANCH" || -z "$TARGET_BRANCH" ]]; then echo "UPSTREAM_BRANCH and TARGET_BRANCH must not be empty" >&2; exit 1; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "https://github.com/${UPSTREAM_REPOSITORY}.git" 2>/dev/null || git remote set-url upstream "https://github.com/${UPSTREAM_REPOSITORY}.git"
           git fetch --no-tags upstream "$UPSTREAM_BRANCH"
-          git merge --ff-only FETCH_HEAD
-          git push origin "HEAD:${TARGET_BRANCH}"
+          base="$(git rev-parse HEAD)"
+          git merge --no-edit FETCH_HEAD || true
+          # Keep this fork's own CI workflow files; upstream must not overwrite them.
+          git checkout "$base" -- .github/workflows 2>/dev/null || true
+          comm -13 <(git ls-tree -r --name-only "$base" -- .github/workflows | sort) <(git ls-tree -r --name-only HEAD -- .github/workflows | sort) | while IFS= read -r f; do [ -n "$f" ] && git rm -q "$f"; done
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: sync upstream (retain local CI workflows)"
+          fi
+          if [ "$(git rev-parse HEAD)" != "$base" ]; then
+            git push origin "HEAD:${TARGET_BRANCH}"
+          else
+            echo "Already up to date."
+          fi
